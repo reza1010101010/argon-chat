@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Argon Chat</title>
+<meta name="description" content="A clean AI chat powered by Google Gemini 4 Hydrogen.">
+<meta name="theme-color" content="#212121">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify/dist/purify.min.js"></script>
+<style>
+  html, body { height: 100%; }
+  body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:#212121; color:#ececec; overflow:hidden; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background:#3f3f3f; border-radius: 8px; }
+  .conv { position:relative; }
+  .conv .actions { display:none; }
+  .conv:hover .actions, .conv.active .actions { display:flex; }
+  @media (hover:none) { .conv .actions { display:flex; } }
+  .md > *:first-child { margin-top:0 } .md > *:last-child { margin-bottom:0 }
+  .md p { margin:.6em 0; line-height:1.7 }
+  .md ul { list-style:disc; padding-left:1.4em; margin:.6em 0 }
+  .md ol { list-style:decimal; padding-left:1.4em; margin:.6em 0 }
+  .md li { margin:.2em 0; line-height:1.65 }
+  .md h1,.md h2,.md h3 { font-weight:600; margin:1em 0 .4em; line-height:1.3 }
+  .md h1 { font-size:1.4em } .md h2 { font-size:1.2em } .md h3 { font-size:1.05em }
+  .md a { color:#7cb8ff; text-decoration:underline }
+  .md code { background:#2f2f2f; padding:.15em .4em; border-radius:6px; font-size:.88em; font-family:ui-monospace,Menlo,Consolas,monospace }
+  .md pre { background:#171717; border:1px solid #2f2f2f; border-radius:12px; padding:14px 16px; overflow-x:auto; margin:.8em 0 }
+  .md pre code { background:none; padding:0; font-size:.86em }
+  .md blockquote { border-left:3px solid #4a4a4a; padding-left:12px; color:#b4b4b4; margin:.6em 0 }
+  .md table { border-collapse:collapse; margin:.8em 0; display:block; overflow-x:auto }
+  .md th,.md td { border:1px solid #3a3a3a; padding:6px 10px }
+  .md hr { border-color:#3a3a3a; margin:1em 0 }
+  .cursor::after { content:""; display:inline-block; width:8px; height:8px; border-radius:50%; background:#ececec; margin-left:6px; animation:pulse 1s infinite }
+  @keyframes pulse { 0%,100%{opacity:.25} 50%{opacity:1} }
+  textarea { resize:none; }
+  .sidebar { transition: transform .2s ease; }
+</style>
+    <!-- pwa -->
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icons/apple-touch-icon-180.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Argon Chat">
+    <!-- /pwa -->
+</head>
+<body>
+
+<!-- App -->
+<div id="app" class="h-full w-full flex">
+  <div id="backdrop" class="hidden fixed inset-0 bg-black/60 z-30 md:hidden"></div>
+
+  <aside id="sidebar" class="sidebar fixed md:static z-40 inset-y-0 left-0 w-[280px] bg-[#171717] flex flex-col -translate-x-full md:translate-x-0">
+    <div class="p-3 flex items-center gap-2">
+      <button id="newChatBtn" class="flex-1 flex items-center gap-2 px-3 py-2.5 rounded-lg hover:bg-[#2a2a2a] text-sm font-medium transition">
+        <i data-lucide="square-pen" class="w-4 h-4"></i> New chat
+      </button>
+      <button id="closeSidebar" class="md:hidden p-2 rounded-lg hover:bg-[#2a2a2a]" aria-label="Close sidebar"><i data-lucide="x" class="w-4 h-4"></i></button>
+    </div>
+    <div class="px-4 pt-1 pb-1 flex items-center justify-between">
+      <span class="pl-1 text-xs font-medium text-[#8e8e8e]">Chats</span>
+      <div class="flex items-center gap-0.5">
+        <button id="exportBtn" type="button" title="Export chats to a file" aria-label="Export chats" class="p-1.5 rounded-md hover:bg-[#2a2a2a] text-[#b4b4b4]"><i data-lucide="download" class="w-3.5 h-3.5"></i></button>
+        <button id="importBtn" type="button" title="Import chats from a file" aria-label="Import chats" class="p-1.5 rounded-md hover:bg-[#2a2a2a] text-[#b4b4b4]"><i data-lucide="upload" class="w-3.5 h-3.5"></i></button>
+        <input id="importFile" type="file" accept=".json,application/json" class="hidden">
+      </div>
+    </div>
+    <nav id="convList" class="flex-1 overflow-y-auto px-2 pb-2 space-y-0.5"></nav>
+    <div class="p-2 border-t border-[#2a2a2a]">
+      <button id="settingsBtn" title="Settings" class="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg hover:bg-[#2a2a2a] text-sm text-[#b4b4b4] transition"><i data-lucide="settings" class="w-4 h-4"></i> Settings</button>
+    </div>
+  </aside>
+
+  <main class="flex-1 min-w-0 flex flex-col h-full">
+    <header class="h-14 shrink-0 flex items-center gap-2 px-3">
+      <button id="openSidebar" class="md:hidden p-2 rounded-lg hover:bg-[#2a2a2a]" aria-label="Open sidebar"><i data-lucide="menu" class="w-5 h-5"></i></button>
+      <div class="flex items-center gap-2 px-3 py-1.5 rounded-lg text-[15px] font-medium">
+        <span id="modelTitle">Gemini 4 Hydrogen</span>
+        <span id="modelSlug" class="text-xs text-[#8e8e8e] font-normal hidden sm:inline">google/gemini-4-hydrogen-free</span>
+      </div>
+      <button id="saveState" type="button" class="ml-auto text-xs text-[#8e8e8e] px-2 py-1 rounded-md flex items-center gap-1.5 cursor-default" aria-live="polite"></button>
+    </header>
+
+    <div id="scroller" class="flex-1 overflow-y-auto">
+      <div id="empty" class="h-full flex flex-col items-center justify-center px-6 text-center">
+        <div class="w-12 h-12 rounded-full bg-white text-black flex items-center justify-center mb-5"><i data-lucide="sparkles" class="w-6 h-6"></i></div>
+        <h2 class="text-2xl sm:text-3xl font-semibold">What can I help with?</h2>
+      </div>
+      <div id="messages" class="max-w-3xl mx-auto px-4 pt-4 pb-8 space-y-6"></div>
+    </div>
+
+    <div class="shrink-0 px-4 pb-4 pt-2">
+      <form id="form" class="max-w-3xl mx-auto bg-[#2f2f2f] rounded-3xl flex items-end gap-2 p-2 pl-5">
+        <textarea id="input" rows="1" placeholder="Message Gemini 4 Hydrogen" class="flex-1 bg-transparent outline-none py-2.5 max-h-52 placeholder-[#8e8e8e] text-[15px]"></textarea>
+        <button id="sendBtn" type="submit" aria-label="Send" class="w-10 h-10 shrink-0 rounded-full bg-white text-black flex items-center justify-center disabled:bg-[#4a4a4a] disabled:text-[#8e8e8e] transition">
+          <i data-lucide="arrow-up" class="w-5 h-5"></i>
+        </button>
+        <button id="stopBtn" type="button" aria-label="Stop" class="hidden w-10 h-10 shrink-0 rounded-full bg-white text-black items-center justify-center">
+          <i data-lucide="square" class="w-4 h-4 fill-current"></i>
+        </button>
+      </form>
+      <p class="max-w-3xl mx-auto text-center text-xs text-[#8e8e8e] mt-2">AI can make mistakes. Chats are saved in this browser.</p>
+    </div>
+  </main>
+</div>
+
+<!-- Dialog -->
+<div id="dialog" class="hidden fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+  <div class="bg-[#2f2f2f] rounded-2xl p-6 w-full max-w-sm">
+    <h3 id="dlgTitle" class="text-lg font-semibold mb-2"></h3>
+    <p id="dlgText" class="text-sm text-[#b4b4b4] mb-6"></p>
+    <div class="flex justify-end gap-2">
+      <button id="dlgCancel" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Cancel</button>
+      <button id="dlgOk" class="px-4 py-2 rounded-full bg-[#e5484d] text-white text-sm font-medium hover:bg-[#d13a3f]">Delete</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div id="settings" class="hidden fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+  <div class="bg-[#2f2f2f] rounded-2xl p-6 w-full max-w-sm space-y-4">
+    <h3 class="text-lg font-semibold">Settings</h3>
+    <label class="block text-xs text-[#b4b4b4]">API URL
+      <input id="setUrl" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
+    </label>
+    <label class="block text-xs text-[#b4b4b4]">Model
+      <input id="setModel" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
+    </label>
+    <label class="block text-xs text-[#b4b4b4]">API Key
+      <input id="setKey" type="password" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
+    </label>
+    <div id="setStatus" class="text-xs text-[#b4b4b4] min-h-[1.25rem] break-words" aria-live="polite"></div>
+    <div class="flex items-center justify-between gap-2 pt-1">
+      <button id="setTest" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Test connection</button>
+      <div class="flex gap-2">
+        <button id="setCancel" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Cancel</button>
+        <button id="setSave" type="button" class="px-4 py-2 rounded-full bg-white text-black text-sm font-medium hover:bg-[#e5e5e5]">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="js/app.js" type="module"></script>
+<script>
+  if ('serviceWorker' in navigator) window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+</script>
+</body>
+</html>
