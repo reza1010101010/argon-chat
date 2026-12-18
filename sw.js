@@ -1,4 +1,4 @@
-const CACHE = 'argonchat-shell-v2';
+const CACHE = 'argonchat-shell-v3';
 const SHELL = [
   './',
   './index.html',

@@ -20,9 +20,30 @@ const ai = loadAiConfig();
 const chatEndpoint = () => ai.apiUrl.replace(/\/+$/, '') + '/chat/completions';
 const CONV_PREFIX = 'argonchat:conv:'; // one localStorage entry per conversation
 const ACTIVE_KEY = 'argonchat:active'; // last opened conversation
+const TOMB_KEY = 'argonchat:tombstones'; // deleted chat ids -> deletion time
+const SESSION_KEY = 'argonchat:session';
+
+// Login: only the PBKDF2 verifier and salt are stored here — never the password.
+const AUTH = {
+  user: 'admin',
+  salt: '037026fcfcc5526a4c948312c81ce235',
+  iterations: 310000,
+  check: 'd81c07f9885818756bc2fb982f7e8246e543c25a74260e330a4e85281b366cbb',
+};
+
+// Shared history lives (encrypted) at data/chats.json inside the GitHub repo.
+const SYNC = {
+  owner: 'reza1010101010',
+  repo: 'argon-chat',
+  branch: 'main',
+  path: 'data/chats.json',
+  token: '', // fine-grained GitHub token: Contents read/write on this repo only
+};
 
 const $ = (id) => document.getElementById(id);
 const el = {
+  app: $('app'), login: $('loginScreen'), loginForm: $('loginForm'), loginUser: $('loginUser'),
+  loginPass: $('loginPass'), loginErr: $('loginErr'), loginBtn: $('loginBtn'),
   list: $('convList'), msgs: $('messages'), empty: $('empty'), scroller: $('scroller'),
   form: $('form'), input: $('input'), send: $('sendBtn'), stop: $('stopBtn'),
   newChat: $('newChatBtn'), sidebar: $('sidebar'), backdrop: $('backdrop'),
@@ -31,6 +52,7 @@ const el = {
   exportBtn: $('exportBtn'), importBtn: $('importBtn'), importFile: $('importFile'),
   settingsBtn: $('settingsBtn'), settings: $('settings'), setUrl: $('setUrl'), setModel: $('setModel'),
   setKey: $('setKey'), setStatus: $('setStatus'), setTest: $('setTest'), setSave: $('setSave'), setCancel: $('setCancel'),
+  setSignOut: $('setSignOut'), setSync: $('setSync'),
   modelTitle: $('modelTitle'), modelSlug: $('modelSlug'),
   dlg: $('dialog'), dlgTitle: $('dlgTitle'), dlgText: $('dlgText'), dlgOk: $('dlgOk'), dlgCancel: $('dlgCancel'),
 };
@@ -39,12 +61,21 @@ const state = {
   convs: [],        // [{id,title,createdAt,updatedAt,messages:[{role,content}]}]
   activeId: null,
   streaming: false,
+  sending: false,
   abort: false,
   renamingId: null,
   dirty: new Set(),   // conversation ids with unsaved changes
   pending: 0,         // saves in flight
   deleted: new Set(), // ids deleted this session (never re-saved)
   loading: false,
+  cryptoKey: null,    // AES-GCM key derived from the password (memory only)
+  loggingIn: false,
+  tombstones: {},     // id -> ms timestamp of deletion
+  syncing: false,
+  syncQueued: false,
+  syncTimer: null,
+  syncFailed: false,
+  touched: false,
 };
 const queues = new Map(); // per-conversation save queue keeps writes in order
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -73,12 +104,20 @@ function setStatus(kind) {
     saving: ['bg-amber-400', 'Saving…', 'text-[#b4b4b4]'],
     saved: ['bg-emerald-400', 'Saved', 'text-[#8e8e8e]'],
     failed: ['bg-red-500', 'Save failed · Retry', 'text-red-400 hover:bg-[#2a2a2a] cursor-pointer'],
+    unsynced: ['bg-red-500', 'Not synced · Retry', 'text-red-400 hover:bg-[#2a2a2a] cursor-pointer'],
     '': ['', '', 'text-[#8e8e8e]'],
   };
   const [dot, label, cls] = map[kind] || map[''];
   el.saveState.className = 'ml-auto text-xs px-2 py-1 rounded-md flex items-center gap-1.5 ' + (cls.includes('cursor-pointer') ? cls : cls + ' cursor-default');
   el.saveState.dataset.status = kind;
   el.saveState.innerHTML = kind ? `<span class="inline-block w-2 h-2 rounded-full ${dot}"></span><span>${label}</span>` : '';
+}
+
+function pickStatus() {
+  if (state.pending) return 'saving';
+  if (state.dirty.size) return 'failed';
+  if (state.syncFailed) return 'unsynced';
+  return state.touched ? 'saved' : '';
 }
 
 /* ---------- Local storage (this browser only) ---------- */
@@ -96,6 +135,7 @@ function saveConv(conv) {
   if (!conv || !conv.messages.length || state.deleted.has(conv.id)) return Promise.resolve(true);
   state.dirty.add(conv.id);
   state.pending++;
+  state.touched = true;
   setStatus('saving');
   const prev = queues.get(conv.id) || Promise.resolve();
   const job = prev.then(async () => {
@@ -107,7 +147,8 @@ function saveConv(conv) {
   queues.set(conv.id, job);
   return job.then((ok) => {
     state.pending--;
-    if (state.pending === 0) setStatus(state.dirty.size ? 'failed' : 'saved');
+    if (ok) scheduleSync();
+    if (state.pending === 0) setStatus(pickStatus());
     return ok;
   });
 }
@@ -118,7 +159,8 @@ async function retrySaves() {
     const c = state.convs.find((x) => x.id === id);
     if (c) await saveConv(c); else state.dirty.delete(id);
   }
-  if (!state.pending) setStatus(state.dirty.size ? 'failed' : 'saved');
+  if (state.syncFailed) await syncRemote();
+  if (!state.pending) setStatus(pickStatus());
 }
 
 function saveActive() {
@@ -142,7 +184,13 @@ async function listConvs() {
 async function loadAll() {
   const found = await listConvs();
   const byId = new Map();
-  for (const c of found) byId.set(c.id, c);
+  for (const c of found) {
+    if ((state.tombstones[c.id] || 0) >= c.updatedAt) {
+      try { localStorage.removeItem(CONV_PREFIX + c.id); } catch (e) { /* ignore */ }
+      continue;
+    }
+    byId.set(c.id, c);
+  }
   // keep anything still unsaved in memory (e.g. a save that failed before a reload of the list)
   for (const c of state.convs) if (state.dirty.has(c.id)) byId.set(c.id, c);
   state.convs = [...byId.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -151,6 +199,281 @@ async function loadAll() {
 async function removeConv(id) {
   try { localStorage.removeItem(CONV_PREFIX + id); return true; }
   catch (e) { console.warn('localStorage.removeItem failed', e); return false; }
+}
+
+/* ---------- Login (PBKDF2 verifier + AES key; password never stored) ---------- */
+const utf8 = new TextEncoder();
+const b64enc = (bytes) => {
+  const u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let s = '';
+  for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]);
+  return btoa(s);
+};
+const b64dec = (str) => {
+  const bin = atob(str);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return u;
+};
+const unhex = (s) => {
+  const u = new Uint8Array(s.length / 2);
+  for (let i = 0; i < u.length; i++) u[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+  return u;
+};
+function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i];
+  return d === 0;
+}
+
+// 512 bits from PBKDF2: the first half proves the password, the second half is the AES-256 key.
+async function deriveLogin(password) {
+  const base = await crypto.subtle.importKey('raw', utf8.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: unhex(AUTH.salt), iterations: AUTH.iterations, hash: 'SHA-256' }, base, 512);
+  const all = new Uint8Array(bits);
+  return { check: all.slice(0, 32), key: all.slice(32, 64) };
+}
+const importAesKey = (bytes) => crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+
+async function encryptJson(payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, state.cryptoKey, utf8.encode(JSON.stringify(payload)));
+  return { iv: b64enc(iv), ct: b64enc(new Uint8Array(ct)) };
+}
+async function decryptJson(blob) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64dec(blob.iv) }, state.cryptoKey, b64dec(blob.ct));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+
+function showLoginErr(msg) { el.loginErr.textContent = msg || ''; }
+
+function loadSession() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
+    if (s && typeof s.key === 'string') {
+      const k = b64dec(s.key);
+      if (k.length === 32) return k;
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+async function doLogin(e) {
+  e.preventDefault();
+  if (state.loggingIn) return;
+  const user = el.loginUser.value.trim();
+  const pass = el.loginPass.value;
+  if (!user || !pass) { showLoginErr('Enter your username and password.'); return; }
+  state.loggingIn = true;
+  el.loginBtn.disabled = true;
+  el.loginBtn.textContent = 'Signing in…';
+  showLoginErr('');
+  try {
+    const { check, key } = await deriveLogin(pass);
+    if (user.toLowerCase() !== AUTH.user || !sameBytes(check, unhex(AUTH.check))) {
+      showLoginErr('Wrong username or password.');
+      el.loginPass.value = '';
+      el.loginPass.focus();
+      return;
+    }
+    state.cryptoKey = await importAesKey(key);
+    try { localStorage.setItem(SESSION_KEY, JSON.stringify({ key: b64enc(key) })); } catch (err) { /* ignore */ }
+    el.loginPass.value = '';
+    await enterApp();
+  } catch (err) {
+    console.error('Login failed', err);
+    showLoginErr('Sign in failed: ' + (err && err.message ? err.message : err));
+  } finally {
+    state.loggingIn = false;
+    el.loginBtn.disabled = false;
+    el.loginBtn.textContent = 'Sign in';
+  }
+}
+
+async function enterApp() {
+  el.login.classList.add('hidden');
+  el.app.classList.remove('hidden');
+  applyModelLabel();
+  icon();
+  await loadChats();
+  el.input.focus();
+}
+
+function signOut() {
+  try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ }
+  clearTimeout(state.syncTimer); state.syncTimer = null;
+  state.cryptoKey = null;
+  state.convs = []; state.activeId = null;
+  state.dirty.clear(); state.deleted.clear();
+  state.tombstones = {};
+  state.syncFailed = false; state.syncing = false; state.syncQueued = false;
+  state.touched = false; state.loading = false; state.loadError = false; state.sending = false;
+  el.settings.classList.add('hidden');
+  el.app.classList.add('hidden');
+  el.login.classList.remove('hidden');
+  el.loginPass.value = '';
+  showLoginErr('');
+  el.saveState.innerHTML = ''; el.saveState.dataset.status = '';
+  icon();
+  el.loginUser.focus();
+}
+
+/* ---------- Cloud sync: encrypted chats file inside the GitHub repo ---------- */
+const syncToken = () => { try { return localStorage.getItem('argonchat:sync-token') || SYNC.token; } catch (e) { return SYNC.token; } };
+const syncApi = () => { try { return (localStorage.getItem('argonchat:sync-api') || 'https://api.github.com').replace(/\/+$/, ''); } catch (e) { return 'https://api.github.com'; } };
+const syncEnabled = () => !!(state.cryptoKey && syncToken());
+
+function loadTombstones() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TOMB_KEY) || '{}');
+    const out = {};
+    if (raw && typeof raw === 'object') for (const [k, v] of Object.entries(raw)) if (typeof v === 'number' && v > 0) out[k] = v;
+    return out;
+  } catch (e) { return {}; }
+}
+function saveTombstones() {
+  try { localStorage.setItem(TOMB_KEY, JSON.stringify(state.tombstones)); } catch (e) { console.warn(e); }
+}
+
+const canonMsg = (m) => { const o = { role: m.role, content: m.content }; if (typeof m.ts === 'number') o.ts = m.ts; if (m.error) o.error = true; return o; };
+const canonConv = (c) => ({ id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt, messages: c.messages.map(canonMsg) });
+function sortTomb(t) {
+  const out = {};
+  for (const k of Object.keys(t).sort()) out[k] = t[k];
+  return out;
+}
+
+// Newest copy of each chat wins; deletions (tombstones) win over older copies.
+function mergeStates(local, remote) {
+  const tombstones = { ...(remote.tombstones || {}) };
+  for (const [id, ts] of Object.entries(local.tombstones || {})) tombstones[id] = Math.max(tombstones[id] || 0, ts);
+  const byId = new Map();
+  for (const c of remote.convs || []) byId.set(c.id, c);
+  for (const c of local.convs || []) {
+    const prev = byId.get(c.id);
+    if (!prev || c.updatedAt > prev.updatedAt) byId.set(c.id, c);
+  }
+  const convs = [];
+  for (const c of byId.values()) {
+    if (!c.messages.length) continue;
+    if ((tombstones[c.id] || 0) >= c.updatedAt) continue;
+    convs.push(canonConv(c));
+  }
+  convs.sort((a, b) => b.updatedAt - a.updatedAt);
+  return { convs, tombstones: sortTomb(tombstones) };
+}
+
+const sigOf = (list) => list.map((c) => `${c.id}:${c.updatedAt}:${c.title}:${c.messages.length}`).join('|');
+
+const ghHeaders = (token) => ({
+  Authorization: 'Bearer ' + token,
+  Accept: 'application/vnd.github+json',
+  'X-GitHub-Api-Version': '2022-11-28',
+});
+
+async function ghPull() {
+  const url = `${syncApi()}/repos/${SYNC.owner}/${SYNC.repo}/contents/${SYNC.path}?ref=${encodeURIComponent(SYNC.branch)}&t=${Date.now()}`;
+  const res = await fetch(url, { headers: ghHeaders(syncToken()), cache: 'no-store' });
+  if (res.status === 404) return { data: null, sha: null };
+  if (!res.ok) throw new Error('GitHub read failed (HTTP ' + res.status + ')');
+  const j = await res.json();
+  if (!j || typeof j.content !== 'string' || !j.sha) throw new Error('Unexpected answer from GitHub');
+  let blob;
+  try { blob = JSON.parse(new TextDecoder().decode(b64dec(j.content.replace(/\s+/g, '')))); }
+  catch (e) { throw new Error('Remote chat file is not valid'); }
+  if (!blob || blob.v !== 1 || typeof blob.iv !== 'string' || typeof blob.ct !== 'string') throw new Error('Remote chat file has an unknown format');
+  const data = await decryptJson(blob);
+  const convs = [];
+  for (const item of (data && Array.isArray(data.convs) ? data.convs : [])) { const c = parseConv(item); if (c) convs.push(c); }
+  const tombstones = {};
+  if (data && data.tombstones && typeof data.tombstones === 'object') for (const [k, v] of Object.entries(data.tombstones)) if (typeof v === 'number' && v > 0) tombstones[k] = v;
+  return { data: { convs, tombstones }, sha: j.sha };
+}
+
+async function ghPush(data, sha) {
+  const blob = { v: 1, ...(await encryptJson(data)) };
+  const body = {
+    message: 'Sync chats · ' + new Date().toISOString(),
+    content: b64enc(utf8.encode(JSON.stringify(blob))),
+    branch: SYNC.branch,
+  };
+  if (sha) body.sha = sha;
+  const url = `${syncApi()}/repos/${SYNC.owner}/${SYNC.repo}/contents/${SYNC.path}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { ...ghHeaders(syncToken()), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 409 || res.status === 422) return { conflict: true, sha: null };
+  if (!res.ok) {
+    let detail = '';
+    try { const j = await res.json(); if (j && j.message) detail = ': ' + j.message; } catch (e) { /* ignore */ }
+    throw new Error('GitHub write failed (HTTP ' + res.status + ')' + detail);
+  }
+  const j = await res.json().catch(() => null);
+  return { conflict: false, sha: (j && j.content && j.content.sha) || null };
+}
+
+function applyMerged(merged) {
+  const next = new Set(merged.convs.map((c) => c.id));
+  state.tombstones = merged.tombstones;
+  saveTombstones();
+  state.convs = merged.convs;
+  // Keep the offline copy in localStorage in step with the merge.
+  for (const id of Object.keys(merged.tombstones)) {
+    if (next.has(id)) continue;
+    state.dirty.delete(id);
+    try { localStorage.removeItem(CONV_PREFIX + id); } catch (e) { /* ignore */ }
+  }
+  for (const c of merged.convs) {
+    const text = JSON.stringify(c);
+    let stored = null;
+    try { stored = localStorage.getItem(CONV_PREFIX + c.id); } catch (e) { /* ignore */ }
+    if (stored !== text) { try { localStorage.setItem(CONV_PREFIX + c.id, text); } catch (e) { /* ignore */ } }
+  }
+  if (state.activeId && !next.has(state.activeId)) { state.activeId = null; saveActive(); }
+}
+
+function scheduleSync(delay = 1200) {
+  if (!syncEnabled()) return;
+  clearTimeout(state.syncTimer);
+  state.syncTimer = setTimeout(() => { state.syncTimer = null; syncRemote(); }, delay);
+}
+
+async function syncRemote() {
+  if (!syncEnabled()) return;
+  if (state.sending || state.streaming) { scheduleSync(4000); return; }
+  if (state.syncing) { state.syncQueued = true; return; }
+  state.syncing = true;
+  clearTimeout(state.syncTimer); state.syncTimer = null;
+  let uiChanged = false;
+  try {
+    let done = false;
+    for (let attempt = 0; attempt < 3 && !done; attempt++) {
+      const remote = await ghPull();
+      const before = sigOf(state.convs);
+      const merged = mergeStates({ convs: state.convs, tombstones: state.tombstones }, remote.data || { convs: [], tombstones: {} });
+      applyMerged(merged);
+      if (sigOf(state.convs) !== before) uiChanged = true;
+      const remoteCanon = mergeStates({ convs: [], tombstones: {} }, remote.data || { convs: [], tombstones: {} });
+      if (remote.data && JSON.stringify(merged) === JSON.stringify(remoteCanon)) { done = true; break; }
+      const r = await ghPush(merged, remote.sha);
+      if (r.conflict) continue; // another device wrote first: pull again and merge
+      done = true;
+    }
+    if (!done) throw new Error('conflict');
+    state.syncFailed = false;
+  } catch (e) {
+    console.warn('Sync failed', e);
+    state.syncFailed = true;
+  } finally {
+    state.syncing = false;
+    if (uiChanged) { renderList(); renderMessages(); }
+    if (state.syncQueued) { state.syncQueued = false; scheduleSync(400); }
+    if (!state.pending) setStatus(pickStatus());
+  }
 }
 
 /* ---------- Rendering ---------- */
@@ -271,7 +594,7 @@ function confirmDelete(id) {
   const c = state.convs.find((x) => x.id === id);
   if (!c) return;
   el.dlgTitle.textContent = 'Delete chat?';
-  el.dlgText.textContent = `"${c.title}" will be permanently removed from this browser.`;
+  el.dlgText.textContent = `"${c.title}" will be permanently deleted from your chats.`;
   el.dlg.classList.remove('hidden');
   const close = () => { el.dlg.classList.add('hidden'); el.dlgOk.onclick = el.dlgCancel.onclick = null; };
   el.dlgCancel.onclick = close;
@@ -279,15 +602,19 @@ function confirmDelete(id) {
     close();
     const idx = state.convs.findIndex((x) => x.id === id);
     const wasActive = state.activeId === id;
+    const prevTomb = state.tombstones[id];
     state.deleted.add(id);
     state.dirty.delete(id);
+    state.tombstones[id] = Date.now();
+    state.touched = true;
     state.convs = state.convs.filter((x) => x.id !== id);
     if (wasActive) { state.activeId = null; saveActive(); }
     renderList(); renderMessages();
     setStatus('saving');
     const ok = await removeConv(id);
-    if (ok) { setStatus(state.dirty.size ? 'failed' : 'saved'); return; }
+    if (ok) { saveTombstones(); scheduleSync(); setStatus(pickStatus()); return; }
     // Deletion failed: put the chat back rather than lose track of it.
+    if (prevTomb == null) delete state.tombstones[id]; else state.tombstones[id] = prevTomb;
     state.deleted.delete(id);
     state.convs.splice(Math.min(idx, state.convs.length), 0, c);
     renderList();
@@ -301,8 +628,7 @@ function makeTitle(text) {
   return t.length > 48 ? t.slice(0, 48).trimEnd() + '…' : t || 'New chat';
 }
 
-// Chats live in this browser only, so moving to another browser or device
-// (e.g. from the computer to the phone) needs an export + import.
+// A JSON backup file; handy for keeping a manual copy of all chats.
 function exportChats() {
   const data = { app: 'argon-chat', version: 1, exportedAt: new Date().toISOString(), conversations: state.convs };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -384,6 +710,7 @@ async function* streamChat(history) {
 
 async function sendMessage(text) {
   if (state.streaming) return;
+  state.sending = true;
   let c = active();
   if (!c) {
     c = { id: uid(), title: makeTitle(text), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
@@ -440,6 +767,8 @@ async function sendMessage(text) {
   setStreaming(false);
   renderList();
   await saveConv(c);
+  state.sending = false;
+  scheduleSync();
   el.input.focus();
 }
 
@@ -466,6 +795,7 @@ function openSettings() {
   el.setModel.value = ai.model;
   el.setKey.value = ai.apiKey;
   setSetStatus('', '');
+  el.setSync.textContent = syncEnabled() ? 'Cloud sync: on' : 'Cloud sync: off (saved in this browser only)';
   el.settings.classList.remove('hidden');
 }
 
@@ -525,7 +855,16 @@ el.list.addEventListener('dblclick', (e) => {
   if (row && !e.target.closest('input')) { state.renamingId = row.dataset.id; renderList(); }
 });
 
-el.saveState.addEventListener('click', () => { if (el.saveState.dataset.status === 'failed') retrySaves(); });
+el.saveState.addEventListener('click', () => {
+  const st = el.saveState.dataset.status;
+  if (st === 'failed' || st === 'unsynced') retrySaves();
+});
+el.loginForm.addEventListener('submit', doLogin);
+el.setSignOut.addEventListener('click', signOut);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.cryptoKey) syncRemote();
+});
+setInterval(() => { if (document.visibilityState === 'visible' && state.cryptoKey) syncRemote(); }, 45000);
 el.list.addEventListener('click', (e) => { if (e.target.id === 'retryLoad') loadChats(); });
 window.addEventListener('beforeunload', (e) => { if (state.dirty.size || state.pending) { e.preventDefault(); e.returnValue = ''; } });
 el.newChat.addEventListener('click', newChat);
@@ -566,6 +905,7 @@ el.form.addEventListener('submit', (e) => {
 /* ---------- Boot ---------- */
 async function loadChats() {
   state.loading = true; state.loadError = false;
+  state.tombstones = loadTombstones();
   renderList();
   try {
     await loadAll();
@@ -574,7 +914,8 @@ async function loadChats() {
     let last = null;
     try { last = localStorage.getItem(ACTIVE_KEY); } catch (e) { /* ignore */ }
     if (!state.activeId) state.activeId = last && state.convs.some((c) => c.id === last) ? last : null;
-    if (state.pending === 0) setStatus(state.dirty.size ? 'failed' : '');
+    if (state.pending === 0) setStatus(pickStatus());
+    scheduleSync(300);
   } catch (e) {
     console.error('Loading chats failed', e);
     state.loading = false; state.loadError = true; // existing data is untouched
@@ -584,6 +925,23 @@ async function loadChats() {
   icon();
 }
 
-applyModelLabel();
-icon();
-loadChats();
+async function boot() {
+  applyModelLabel();
+  icon();
+  const key = loadSession();
+  if (key) {
+    try {
+      state.cryptoKey = await importAesKey(key);
+      await enterApp();
+      return;
+    } catch (e) {
+      console.warn('Could not restore the session', e);
+      state.cryptoKey = null;
+    }
+  }
+  el.app.classList.add('hidden');
+  el.login.classList.remove('hidden');
+  icon();
+  el.loginUser.focus();
+}
+boot();

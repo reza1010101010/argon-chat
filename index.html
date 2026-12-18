@@ -50,8 +50,23 @@
 </head>
 <body>
 
+<!-- Login -->
+<div id="loginScreen" class="h-full w-full flex items-center justify-center p-6">
+  <form id="loginForm" class="max-w-sm w-full text-center" autocomplete="on">
+    <div class="mx-auto w-14 h-14 rounded-2xl bg-white text-black flex items-center justify-center mb-6">
+      <i data-lucide="sparkles" class="w-7 h-7"></i>
+    </div>
+    <h1 class="text-2xl font-semibold mb-1">Argon Chat</h1>
+    <p class="text-[#8e8e8e] text-sm mb-6">Sign in to continue to your chats.</p>
+    <input id="loginUser" name="username" type="text" placeholder="Username" autocomplete="username" autocapitalize="off" spellcheck="false" class="w-full mb-2.5 bg-[#2f2f2f] border border-[#3a3a3a] focus:border-[#5a5a5a] rounded-xl px-4 py-3 text-sm outline-none placeholder-[#8e8e8e]">
+    <input id="loginPass" name="password" type="password" placeholder="Password" autocomplete="current-password" class="w-full mb-2.5 bg-[#2f2f2f] border border-[#3a3a3a] focus:border-[#5a5a5a] rounded-xl px-4 py-3 text-sm outline-none placeholder-[#8e8e8e]">
+    <div id="loginErr" class="text-xs text-red-400 min-h-[1.25rem] mb-2 break-words" aria-live="polite"></div>
+    <button id="loginBtn" type="submit" class="w-full bg-white text-black font-medium rounded-full py-3 hover:bg-[#e5e5e5] transition disabled:opacity-60">Sign in</button>
+  </form>
+</div>
+
 <!-- App -->
-<div id="app" class="h-full w-full flex">
+<div id="app" class="hidden h-full w-full flex">
   <div id="backdrop" class="hidden fixed inset-0 bg-black/60 z-30 md:hidden"></div>
 
   <aside id="sidebar" class="sidebar fixed md:static z-40 inset-y-0 left-0 w-[280px] bg-[#171717] flex flex-col -translate-x-full md:translate-x-0">
@@ -103,7 +118,7 @@
           <i data-lucide="square" class="w-4 h-4 fill-current"></i>
         </button>
       </form>
-      <p class="max-w-3xl mx-auto text-center text-xs text-[#8e8e8e] mt-2">AI can make mistakes. Chats are saved in this browser.</p>
+      <p class="max-w-3xl mx-auto text-center text-xs text-[#8e8e8e] mt-2">AI can make mistakes. Your chats are saved and synced across your devices.</p>
     </div>
   </main>
 </div>
@@ -140,6 +155,10 @@
         <button id="setCancel" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Cancel</button>
         <button id="setSave" type="button" class="px-4 py-2 rounded-full bg-white text-black text-sm font-medium hover:bg-[#e5e5e5]">Save</button>
       </div>
+    </div>
+    <div class="border-t border-[#3a3a3a] pt-3 flex items-center justify-between gap-3">
+      <span id="setSync" class="text-[11px] text-[#8e8e8e]"></span>
+      <button id="setSignOut" type="button" class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#4a4a4a] text-xs text-[#b4b4b4] hover:bg-[#3a3a3a]"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Sign out</button>
     </div>
   </div>
 </div>

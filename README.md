@@ -1,6 +1,6 @@
 # Argon Chat
 
-A clean AI chat PWA powered by Google Gemini 4 Hydrogen (via the thesys.dev OpenUI-compatible API), with conversations saved locally in the browser.
+A clean AI chat PWA powered by Google Gemini 4 Hydrogen (via the thesys.dev OpenUI-compatible API), protected by a login screen and synced across devices through this repository.
 
 ## Run locally
 
@@ -10,18 +10,24 @@ Plain HTML, CSS and JavaScript with no build step, so any static file server run
 npx serve .
 ```
 
-Then open the shown address (or `python -m http.server 8000`) in your browser. No login is needed — the app opens straight to the chat.
+Then open the shown address (or `python -m http.server 8000`) in your browser.
+
+## How it works
+
+- **Login** — the app is locked behind a username/password screen. The password itself is never stored in the project; only a PBKDF2-SHA256 verifier (salt + hash) is kept in `js/app.js`. Signing in on a device is remembered there (Settings → Sign out to leave).
+- **Sync** — every chat is encrypted in the browser with AES-GCM (key derived from the password) and saved to `data/chats.json` inside this repository through the GitHub API, so the same history appears on every device that signs in with the same link. Deleting a chat on one device removes it on the others too.
+- **Offline copy** — chats are also kept in `localStorage` in each browser.
 
 ## Features
 
 - Streaming chat replies in Markdown (marked + DOMPurify)
-- Conversations saved in `localStorage` (per browser/device)
-- Export / Import chats as a JSON backup (sidebar buttons next to "Chats") to move them between devices
-- Settings (gear, bottom of sidebar): API URL, model, API key, and a live "Test connection" button
+- Encrypted chat history synced via the GitHub repo (`data/chats.json`)
+- Export / Import chats as a JSON backup (sidebar buttons next to "Chats")
+- Settings (gear, bottom of sidebar): API URL, model, API key, live "Test connection" button, sync status, Sign out
 
 ## Files
 
-- `index.html` — app shell
-- `js/app.js` — UI, storage, streaming client, settings
+- `index.html` — app shell and login screen
+- `js/app.js` — UI, login/crypto, storage + sync, streaming client, settings
 - `sw.js` — service worker (network-first, offline fallback)
 - `manifest.json`, `icon.svg`, `icons/` — PWA install assets
