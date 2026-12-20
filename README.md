@@ -23,7 +23,7 @@ Then open the shown address (or `python -m http.server 8000`) in your browser.
 - Streaming chat replies in Markdown (marked + DOMPurify)
 - Encrypted chat history synced via the GitHub repo (`data/chats.json`)
 - Export / Import chats as a JSON backup (sidebar buttons next to "Chats")
-- Settings (gear, bottom of sidebar): API URL, model, API key, live "Test connection" button, sync status, Sign out
+- Settings (gear, bottom of sidebar): saved **API profiles** — each with a name, API URL, model and key. Add as many as you like (any OpenAI-compatible site), tick the one the chat should use, edit or delete them; plus "Test connection", sync status and Sign out
 
 ## Files
 

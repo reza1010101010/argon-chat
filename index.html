@@ -137,25 +137,37 @@
 
 <!-- Settings -->
 <div id="settings" class="hidden fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-  <div class="bg-[#2f2f2f] rounded-2xl p-6 w-full max-w-sm space-y-4">
+  <div class="bg-[#2f2f2f] rounded-2xl p-5 sm:p-6 w-full max-w-md max-h-[92vh] overflow-y-auto space-y-4">
     <h3 class="text-lg font-semibold">Settings</h3>
-    <label class="block text-xs text-[#b4b4b4]">API URL
-      <input id="setUrl" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
-    </label>
-    <label class="block text-xs text-[#b4b4b4]">Model
-      <input id="setModel" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
-    </label>
-    <label class="block text-xs text-[#b4b4b4]">API Key
-      <input id="setKey" type="password" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none">
-    </label>
-    <div id="setStatus" class="text-xs text-[#b4b4b4] min-h-[1.25rem] break-words" aria-live="polite"></div>
-    <div class="flex items-center justify-between gap-2 pt-1">
-      <button id="setTest" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Test connection</button>
-      <div class="flex gap-2">
-        <button id="setCancel" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Cancel</button>
-        <button id="setSave" type="button" class="px-4 py-2 rounded-full bg-white text-black text-sm font-medium hover:bg-[#e5e5e5]">Save</button>
+    <div class="space-y-2">
+      <div class="text-xs text-[#b4b4b4]">APIs — tick the one the chat uses</div>
+      <div id="setList" class="space-y-1.5"></div>
+      <button id="setAdd" type="button" class="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-dashed border-[#5a5a5a] text-xs text-[#b4b4b4] hover:bg-[#3a3a3a]"><i data-lucide="plus" class="w-3.5 h-3.5"></i> Add new API</button>
+    </div>
+    <div id="setEditor" class="hidden border-t border-[#3a3a3a] pt-4 space-y-3">
+      <h4 id="setEditorTitle" class="text-sm font-medium">New API</h4>
+      <label class="block text-xs text-[#b4b4b4]">Name
+        <input id="setName" type="text" placeholder="My API" spellcheck="false" autocomplete="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none placeholder-[#6e6e6e]">
+      </label>
+      <label class="block text-xs text-[#b4b4b4]">API URL
+        <input id="setUrl" type="text" placeholder="https://api.example.com/v1" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none placeholder-[#6e6e6e]">
+      </label>
+      <label class="block text-xs text-[#b4b4b4]">Model
+        <input id="setModel" type="text" placeholder="model-name" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none placeholder-[#6e6e6e]">
+      </label>
+      <label class="block text-xs text-[#b4b4b4]">API Key
+        <input id="setKey" type="password" placeholder="sk-…" spellcheck="false" autocomplete="off" autocapitalize="off" class="mt-1 w-full bg-[#212121] border border-[#5a5a5a] rounded-lg px-3 py-2 text-sm text-[#ececec] outline-none placeholder-[#6e6e6e]">
+      </label>
+      <div id="setStatus" class="text-xs text-[#b4b4b4] min-h-[1.25rem] break-words" aria-live="polite"></div>
+      <div class="flex items-center justify-between gap-2">
+        <button id="setTest" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Test connection</button>
+        <div class="flex gap-2">
+          <button id="setEditorCancel" type="button" class="px-4 py-2 rounded-full border border-[#4a4a4a] text-sm hover:bg-[#3a3a3a]">Cancel</button>
+          <button id="setSave" type="button" class="px-4 py-2 rounded-full bg-white text-black text-sm font-medium hover:bg-[#e5e5e5]">Save</button>
+        </div>
       </div>
     </div>
+    <div class="flex justify-end"><button id="setClose" type="button" class="px-5 py-2 rounded-full bg-white text-black text-sm font-medium hover:bg-[#e5e5e5]">Done</button></div>
     <div class="border-t border-[#3a3a3a] pt-3 flex items-center justify-between gap-3">
       <span id="setSync" class="text-[11px] text-[#8e8e8e]"></span>
       <button id="setSignOut" type="button" class="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#4a4a4a] text-xs text-[#b4b4b4] hover:bg-[#3a3a3a]"><i data-lucide="log-out" class="w-3.5 h-3.5"></i> Sign out</button>

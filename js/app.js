@@ -1,23 +1,56 @@
 import { createIcons, icons } from 'https://cdn.jsdelivr.net/npm/lucide@latest/+esm';
 
 const DEFAULT_AI = {
+  name: 'Gemini 4 Hydrogen',
   apiUrl: 'https://api.thesys.dev/v1', // OpenUI Gateway base (OpenAI-compatible)
   model: 'google/gemini-4-hydrogen-free',
   apiKey: 'sk-th-dlKuM5rmeX3T7xGuqvZVt6ZePFacccZR5046bvDTXvWuoVFvk7pKN4mZbwr5nDlGgA6i6zfTyXk9TryqFnVLpgFYCnjvASj7SoIi',
 };
-const SETTINGS_KEY = 'argonchat:settings';
-function loadAiConfig() {
-  const cfg = { ...DEFAULT_AI };
+const SETTINGS_KEY = 'argonchat:settings'; // old single-API format, migrated once
+const APIS_KEY = 'argonchat:apis';         // saved API profiles + which one is ticked
+
+function normProfile(p, fallbackId) {
+  if (!p || typeof p !== 'object') return null;
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const apiUrl = str(p.apiUrl), model = str(p.model), apiKey = str(p.apiKey);
+  if (!apiUrl && !model && !apiKey) return null;
+  return {
+    id: str(p.id) || fallbackId,
+    name: str(p.name) || prettyModel(model) || 'API',
+    apiUrl: apiUrl || DEFAULT_AI.apiUrl,
+    model: model || DEFAULT_AI.model,
+    apiKey,
+  };
+}
+
+function loadApis() {
   try {
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
-    if (saved && typeof saved === 'object') {
-      for (const k of Object.keys(cfg)) if (typeof saved[k] === 'string' && saved[k].trim()) cfg[k] = saved[k].trim();
+    const saved = JSON.parse(localStorage.getItem(APIS_KEY) || 'null');
+    if (saved && Array.isArray(saved.list)) {
+      const list = saved.list.map((p, i) => normProfile(p, 'api-' + i)).filter(Boolean);
+      if (list.length) {
+        const activeId = list.some((p) => p.id === saved.activeId) ? saved.activeId : list[0].id;
+        return { list, activeId };
+      }
     }
   } catch (e) { /* ignore */ }
-  return cfg;
+  // First run after the update: turn the old single-API settings into a profile.
+  const first = { ...DEFAULT_AI, id: 'default' };
+  try {
+    const old = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (old && typeof old === 'object') {
+      if (typeof old.apiUrl === 'string' && old.apiUrl.trim()) first.apiUrl = old.apiUrl.trim();
+      if (typeof old.model === 'string' && old.model.trim()) first.model = old.model.trim();
+      if (typeof old.apiKey === 'string' && old.apiKey.trim()) first.apiKey = old.apiKey.trim();
+      first.name = prettyModel(first.model);
+    }
+  } catch (e) { /* ignore */ }
+  return { list: [first], activeId: first.id };
 }
-const ai = loadAiConfig();
-const chatEndpoint = () => ai.apiUrl.replace(/\/+$/, '') + '/chat/completions';
+const apiStore = loadApis();
+function saveApis() { try { localStorage.setItem(APIS_KEY, JSON.stringify(apiStore)); } catch (e) { console.warn(e); } }
+const activeApi = () => apiStore.list.find((p) => p.id === apiStore.activeId) || apiStore.list[0];
+const chatEndpoint = (cfg) => cfg.apiUrl.replace(/\/+$/, '') + '/chat/completions';
 const CONV_PREFIX = 'argonchat:conv:'; // one localStorage entry per conversation
 const ACTIVE_KEY = 'argonchat:active'; // last opened conversation
 const TOMB_KEY = 'argonchat:tombstones'; // deleted chat ids -> deletion time
@@ -51,7 +84,9 @@ const el = {
   saveState: $('saveState'),
   exportBtn: $('exportBtn'), importBtn: $('importBtn'), importFile: $('importFile'),
   settingsBtn: $('settingsBtn'), settings: $('settings'), setUrl: $('setUrl'), setModel: $('setModel'),
-  setKey: $('setKey'), setStatus: $('setStatus'), setTest: $('setTest'), setSave: $('setSave'), setCancel: $('setCancel'),
+  setKey: $('setKey'), setStatus: $('setStatus'), setTest: $('setTest'), setSave: $('setSave'),
+  setName: $('setName'), setList: $('setList'), setAdd: $('setAdd'), setEditor: $('setEditor'),
+  setEditorTitle: $('setEditorTitle'), setEditorCancel: $('setEditorCancel'), setClose: $('setClose'),
   setSignOut: $('setSignOut'), setSync: $('setSync'),
   modelTitle: $('modelTitle'), modelSlug: $('modelSlug'),
   dlg: $('dialog'), dlgTitle: $('dlgTitle'), dlgText: $('dlgText'), dlgOk: $('dlgOk'), dlgCancel: $('dlgCancel'),
@@ -664,10 +699,11 @@ async function importChats(file) {
 }
 
 async function* streamChat(history) {
-  const res = await fetch(chatEndpoint(), {
+  const cfg = activeApi();
+  const res = await fetch(chatEndpoint(cfg), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ai.apiKey },
-    body: JSON.stringify({ model: ai.model, messages: history, stream: true }),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + cfg.apiKey },
+    body: JSON.stringify({ model: cfg.model, messages: history, stream: true }),
   });
   if (!res.ok) {
     let msg = `AI request failed (${res.status})`;
@@ -772,16 +808,17 @@ async function sendMessage(text) {
   el.input.focus();
 }
 
-/* ---------- Settings (API URL / model / key) ---------- */
+/* ---------- Settings (API profiles: name / URL / model / key) ---------- */
 function prettyModel(id) {
   const name = String(id || '').split('/').pop().replace(/-(free|beta|preview)$/i, '');
   return name.split(/[-_]+/).filter(Boolean).map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ') || 'AI';
 }
 
 function applyModelLabel() {
-  el.modelTitle.textContent = prettyModel(ai.model);
-  el.modelSlug.textContent = ai.model;
-  el.input.placeholder = 'Message ' + prettyModel(ai.model);
+  const cfg = activeApi();
+  el.modelTitle.textContent = prettyModel(cfg.model);
+  el.modelSlug.textContent = cfg.model;
+  el.input.placeholder = 'Message ' + prettyModel(cfg.model);
 }
 
 function setSetStatus(kind, text) {
@@ -790,28 +827,108 @@ function setSetStatus(kind, text) {
   el.setStatus.textContent = text;
 }
 
+let editingApiId = null;
+const apiHost = (u) => { try { return new URL(u).host; } catch (e) { return u; } };
+
+function renderApiList() {
+  el.setList.innerHTML = '';
+  for (const p of apiStore.list) {
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-2 bg-[#212121] rounded-lg px-3 py-2 border ' + (p.id === editingApiId ? 'border-[#5a5a5a]' : 'border-transparent');
+    row.dataset.id = p.id;
+    row.innerHTML = `
+      <input type="checkbox" data-act="use" aria-label="Use ${esc(p.name)}" class="accent-white w-4 h-4 shrink-0 cursor-pointer" ${p.id === apiStore.activeId ? 'checked' : ''}>
+      <div class="flex-1 min-w-0 cursor-pointer" data-act="toggle">
+        <div class="text-sm truncate">${esc(p.name)}</div>
+        <div class="text-[11px] text-[#8e8e8e] truncate">${esc(p.model)} · ${esc(apiHost(p.apiUrl))}</div>
+      </div>
+      <button type="button" data-act="edit" title="Edit" aria-label="Edit" class="p-1.5 rounded-md hover:bg-[#3a3a3a] text-[#b4b4b4]"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+      <button type="button" data-act="delete" title="Delete" aria-label="Delete" class="p-1.5 rounded-md hover:bg-[#3a3a3a] text-[#b4b4b4]"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>`;
+    el.setList.appendChild(row);
+  }
+  icon();
+}
+
+function setActiveApi(id) {
+  if (!apiStore.list.some((p) => p.id === id)) return;
+  apiStore.activeId = id;
+  saveApis();
+  applyModelLabel();
+  renderApiList();
+}
+
+function openApiEditor(id) {
+  editingApiId = id || null;
+  const p = id ? apiStore.list.find((x) => x.id === id) : null;
+  el.setEditorTitle.textContent = p ? 'Edit API' : 'New API';
+  el.setName.value = p ? p.name : '';
+  el.setUrl.value = p ? p.apiUrl : '';
+  el.setModel.value = p ? p.model : '';
+  el.setKey.value = p ? p.apiKey : '';
+  setSetStatus('', '');
+  el.setEditor.classList.remove('hidden');
+  renderApiList();
+  el.setName.focus();
+}
+
+function closeApiEditor() {
+  editingApiId = null;
+  el.setEditor.classList.add('hidden');
+  setSetStatus('', '');
+  renderApiList();
+}
+
+function saveApiFromEditor() {
+  const name = el.setName.value.trim();
+  const apiUrl = el.setUrl.value.trim();
+  const model = el.setModel.value.trim();
+  const apiKey = el.setKey.value.trim();
+  if (!apiUrl || !model || !apiKey) { setSetStatus('err', 'API URL, Model and API Key are required.'); return; }
+  if (editingApiId) {
+    const p = apiStore.list.find((x) => x.id === editingApiId);
+    if (p) Object.assign(p, { name: name || prettyModel(model), apiUrl, model, apiKey });
+  } else {
+    const p = { id: uid(), name: name || prettyModel(model), apiUrl, model, apiKey };
+    apiStore.list.push(p);
+    apiStore.activeId = p.id; // the newly added API is ticked for the chat
+  }
+  saveApis();
+  applyModelLabel();
+  closeApiEditor();
+}
+
+function deleteApi(id) {
+  const p = apiStore.list.find((x) => x.id === id);
+  if (!p) return;
+  if (apiStore.list.length === 1) { alert('At least one API is needed.'); return; }
+  if (!confirm(`Delete the API "${p.name}"?`)) return;
+  apiStore.list = apiStore.list.filter((x) => x.id !== id);
+  if (apiStore.activeId === id) apiStore.activeId = apiStore.list[0].id;
+  if (editingApiId === id) { editingApiId = null; el.setEditor.classList.add('hidden'); setSetStatus('', ''); }
+  saveApis();
+  applyModelLabel();
+  renderApiList();
+}
+
 function openSettings() {
-  el.setUrl.value = ai.apiUrl;
-  el.setModel.value = ai.model;
-  el.setKey.value = ai.apiKey;
+  editingApiId = null;
+  el.setEditor.classList.add('hidden');
   setSetStatus('', '');
   el.setSync.textContent = syncEnabled() ? 'Cloud sync: on' : 'Cloud sync: off (saved in this browser only)';
+  renderApiList();
   el.settings.classList.remove('hidden');
 }
 
-function saveSettings() {
-  ai.apiUrl = el.setUrl.value.trim() || DEFAULT_AI.apiUrl;
-  ai.model = el.setModel.value.trim() || DEFAULT_AI.model;
-  ai.apiKey = el.setKey.value.trim() || DEFAULT_AI.apiKey;
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(ai)); } catch (e) { /* ignore */ }
-  applyModelLabel();
+function closeSettings() {
   el.settings.classList.add('hidden');
+  closeApiEditor();
 }
 
 async function testConnection() {
-  const url = (el.setUrl.value.trim() || DEFAULT_AI.apiUrl).replace(/\/+$/, '');
-  const model = el.setModel.value.trim() || DEFAULT_AI.model;
-  const key = el.setKey.value.trim() || DEFAULT_AI.apiKey;
+  const url = el.setUrl.value.trim().replace(/\/+$/, '');
+  const model = el.setModel.value.trim();
+  const key = el.setKey.value.trim();
+  if (!url || !model || !key) { setSetStatus('err', 'Fill API URL, Model and API Key first.'); return; }
   setSetStatus('', 'Testing…');
   const t0 = performance.now();
   try {
@@ -869,10 +986,25 @@ el.list.addEventListener('click', (e) => { if (e.target.id === 'retryLoad') load
 window.addEventListener('beforeunload', (e) => { if (state.dirty.size || state.pending) { e.preventDefault(); e.returnValue = ''; } });
 el.newChat.addEventListener('click', newChat);
 el.settingsBtn.addEventListener('click', openSettings);
-el.setCancel.addEventListener('click', () => el.settings.classList.add('hidden'));
-el.setSave.addEventListener('click', saveSettings);
+el.setClose.addEventListener('click', closeSettings);
+el.setAdd.addEventListener('click', () => openApiEditor(null));
+el.setEditorCancel.addEventListener('click', closeApiEditor);
+el.setSave.addEventListener('click', saveApiFromEditor);
 el.setTest.addEventListener('click', testConnection);
-el.settings.addEventListener('click', (e) => { if (e.target === el.settings) el.settings.classList.add('hidden'); });
+el.setList.addEventListener('change', (e) => {
+  if (!e.target.closest('input[data-act="use"]')) return;
+  const row = e.target.closest('[data-id]');
+  if (row) setActiveApi(row.dataset.id);
+});
+el.setList.addEventListener('click', (e) => {
+  const row = e.target.closest('[data-id]');
+  if (!row) return;
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'edit') openApiEditor(row.dataset.id);
+  else if (act === 'delete') deleteApi(row.dataset.id);
+  else if (act === 'toggle') setActiveApi(row.dataset.id);
+});
+el.settings.addEventListener('click', (e) => { if (e.target === el.settings) closeSettings(); });
 el.exportBtn.addEventListener('click', exportChats);
 el.importBtn.addEventListener('click', () => el.importFile.click());
 el.importFile.addEventListener('change', () => {
