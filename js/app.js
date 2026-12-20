@@ -30,7 +30,14 @@ function loadApis() {
       const list = saved.list.map((p, i) => normProfile(p, 'api-' + i)).filter(Boolean);
       if (list.length) {
         const activeId = list.some((p) => p.id === saved.activeId) ? saved.activeId : list[0].id;
-        return { list, activeId };
+        let updatedAt = 0;
+        if (typeof saved.updatedAt === 'number') updatedAt = saved.updatedAt > 0 ? saved.updatedAt : 0;
+        else {
+          // Saved before API sync existed: mark it as an edit so it is uploaded over the default list.
+          updatedAt = Date.now();
+          try { localStorage.setItem(APIS_KEY, JSON.stringify({ list, activeId, updatedAt })); } catch (e) { /* ignore */ }
+        }
+        return { list, activeId, updatedAt };
       }
     }
   } catch (e) { /* ignore */ }
@@ -45,10 +52,14 @@ function loadApis() {
       first.name = prettyModel(first.model);
     }
   } catch (e) { /* ignore */ }
-  return { list: [first], activeId: first.id };
+  const custom = first.apiUrl !== DEFAULT_AI.apiUrl || first.model !== DEFAULT_AI.model || first.apiKey !== DEFAULT_AI.apiKey;
+  const store = { list: [first], activeId: first.id, updatedAt: custom ? Date.now() : 0 };
+  if (custom) { try { localStorage.setItem(APIS_KEY, JSON.stringify(store)); } catch (e) { /* ignore */ } }
+  return store;
 }
 const apiStore = loadApis();
-function saveApis() { try { localStorage.setItem(APIS_KEY, JSON.stringify(apiStore)); } catch (e) { console.warn(e); } }
+function persistApis() { try { localStorage.setItem(APIS_KEY, JSON.stringify(apiStore)); } catch (e) { console.warn(e); } }
+function saveApis() { apiStore.updatedAt = Date.now(); persistApis(); scheduleSync(); }
 const activeApi = () => apiStore.list.find((p) => p.id === apiStore.activeId) || apiStore.list[0];
 const chatEndpoint = (cfg) => cfg.apiUrl.replace(/\/+$/, '') + '/chat/completions';
 const CONV_PREFIX = 'argonchat:conv:'; // one localStorage entry per conversation
@@ -380,6 +391,24 @@ function sortTomb(t) {
   return out;
 }
 
+// API profiles travel inside the same encrypted file; the newest saved list wins as a whole.
+function parseApis(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.list)) return null;
+  const list = raw.list.map((p, i) => normProfile(p, 'api-' + i)).filter(Boolean);
+  if (!list.length) return null;
+  return {
+    list: list.map((p) => ({ id: p.id, name: p.name, apiUrl: p.apiUrl, model: p.model, apiKey: p.apiKey })),
+    activeId: list.some((p) => p.id === raw.activeId) ? raw.activeId : list[0].id,
+    updatedAt: typeof raw.updatedAt === 'number' && raw.updatedAt > 0 ? raw.updatedAt : 0,
+  };
+}
+function pickApis(localApis, remoteApis) {
+  const l = parseApis(localApis), r = parseApis(remoteApis);
+  if (!r) return l;
+  if (!l) return r;
+  return r.updatedAt >= l.updatedAt ? r : l;
+}
+
 // Newest copy of each chat wins; deletions (tombstones) win over older copies.
 function mergeStates(local, remote) {
   const tombstones = { ...(remote.tombstones || {}) };
@@ -397,7 +426,7 @@ function mergeStates(local, remote) {
     convs.push(canonConv(c));
   }
   convs.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { convs, tombstones: sortTomb(tombstones) };
+  return { convs, tombstones: sortTomb(tombstones), apis: pickApis(local.apis, remote.apis) };
 }
 
 const sigOf = (list) => list.map((c) => `${c.id}:${c.updatedAt}:${c.title}:${c.messages.length}`).join('|');
@@ -424,7 +453,8 @@ async function ghPull() {
   for (const item of (data && Array.isArray(data.convs) ? data.convs : [])) { const c = parseConv(item); if (c) convs.push(c); }
   const tombstones = {};
   if (data && data.tombstones && typeof data.tombstones === 'object') for (const [k, v] of Object.entries(data.tombstones)) if (typeof v === 'number' && v > 0) tombstones[k] = v;
-  return { data: { convs, tombstones }, sha: j.sha };
+  const apis = parseApis(data && data.apis);
+  return { data: { convs, tombstones, apis }, sha: j.sha };
 }
 
 async function ghPush(data, sha) {
@@ -451,7 +481,23 @@ async function ghPush(data, sha) {
   return { conflict: false, sha: (j && j.content && j.content.sha) || null };
 }
 
+function applyApis(next) {
+  if (!next || JSON.stringify(parseApis(apiStore)) === JSON.stringify(next)) return;
+  apiStore.list = next.list;
+  apiStore.activeId = next.activeId;
+  apiStore.updatedAt = next.updatedAt;
+  persistApis();
+  applyModelLabel();
+  if (editingApiId && !apiStore.list.some((p) => p.id === editingApiId)) {
+    editingApiId = null;
+    el.setEditor.classList.add('hidden');
+    setSetStatus('', '');
+  }
+  if (!el.settings.classList.contains('hidden')) renderApiList();
+}
+
 function applyMerged(merged) {
+  applyApis(merged.apis);
   const next = new Set(merged.convs.map((c) => c.id));
   state.tombstones = merged.tombstones;
   saveTombstones();
@@ -489,7 +535,7 @@ async function syncRemote() {
     for (let attempt = 0; attempt < 3 && !done; attempt++) {
       const remote = await ghPull();
       const before = sigOf(state.convs);
-      const merged = mergeStates({ convs: state.convs, tombstones: state.tombstones }, remote.data || { convs: [], tombstones: {} });
+      const merged = mergeStates({ convs: state.convs, tombstones: state.tombstones, apis: apiStore }, remote.data || { convs: [], tombstones: {} });
       applyMerged(merged);
       if (sigOf(state.convs) !== before) uiChanged = true;
       const remoteCanon = mergeStates({ convs: [], tombstones: {} }, remote.data || { convs: [], tombstones: {} });
